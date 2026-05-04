@@ -248,6 +248,38 @@ func toAnthropicMessages(messages []agent.ChatMessage) (string, []anthropicMessa
 					Content: blocks,
 				})
 			}
+		case "assistant_tool_call":
+			var toolBlocks []anthropicContentBlock
+			if msg.Content != "" {
+				toolBlocks = append(toolBlocks, anthropicContentBlock{Type: "text", Text: msg.Content})
+			}
+			if msg.ToolName != "" {
+				toolBlocks = append(toolBlocks, anthropicContentBlock{
+					Type:  "tool_use",
+					ID:    msg.ToolUseID,
+					Name:  msg.ToolName,
+					Input: msg.Input,
+				})
+			}
+			if len(toolBlocks) > 0 {
+				result = append(result, anthropicMessage{
+					Role:    "assistant",
+					Content: toolBlocks,
+				})
+			}
+		case "tool_result":
+			result = append(result, anthropicMessage{
+				Role: "user",
+				Content: []anthropicContentBlock{
+					{
+						Type:      "tool_result",
+						ToolUseID: msg.ToolUseID,
+						Content:   msg.Content,
+						IsError:   msg.IsError,
+					},
+				},
+			})
+
 		case "assistant_thinking":
 			if len(msg.Thinking) > 0 {
 				for _, block := range msg.Thinking {
