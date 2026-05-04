@@ -2,12 +2,10 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/minicode/minicode-go/internal/agent"
 	"github.com/minicode/minicode-go/internal/config"
@@ -16,6 +14,7 @@ import (
 	"github.com/minicode/minicode-go/internal/provider"
 	"github.com/minicode/minicode-go/internal/session"
 	"github.com/minicode/minicode-go/internal/tool"
+	"github.com/minicode/minicode-go/internal/tui"
 )
 
 // App holds the CLI application state.
@@ -27,6 +26,7 @@ type App struct {
 	messages     []agent.ChatMessage
 	goalMgr      *goal.Manager
 	cwd          string
+	tuiModel     *tui.AppModel
 }
 
 // NewApp creates a new CLI application.
@@ -66,105 +66,70 @@ func NewApp() (*App, error) {
 	}, nil
 }
 
-// RunInteractive starts an interactive CLI session.
+// RunInteractive starts an interactive CLI session with the animated TUI.
 func (a *App) RunInteractive(ctx context.Context) error {
-	fmt.Printf("MiniCode Go - Model: %s\n", a.adapter.Name())
-	fmt.Println("Type your message, /quit to exit, /goal <objective> to set a goal.")
-	scanner := bufio.NewScanner(os.Stdin)
+	// Create the TUI model
+	a.tuiModel = tui.NewAppModel(a.goalMgr)
+	a.tuiModel.SetModelName(a.adapter.Name())
 
-	for {
-		fmt.Print("\nYou: ")
-		if !scanner.Scan() {
-			break
-		}
+	// Wire up the agent turn callback
+	a.tuiModel.SetRunAgentTurn(func(ctx context.Context, input string) (agent.AgentTurnOptions, error) {
+		return a.runAgentTurn(ctx, input)
+	})
 
-		input := strings.TrimSpace(scanner.Text())
-		if input == "" {
-			continue
-		}
-
-		if input == "/quit" || input == "/exit" {
-			fmt.Println("Goodbye!")
-			return nil
-		}
-
-		if input == "/help" {
-			fmt.Println("Available commands: /quit, /help, /clear, /tools, /goal")
-			continue
-		}
-
-		if input == "/clear" {
-			a.messages = a.messages[:0]
-			a.messages = append(a.messages, agent.ChatMessage{
-				Role:    "system",
-				Content: defaultSystemPrompt(),
-			})
-			fmt.Println("Conversation cleared.")
-			continue
-		}
-
-		if input == "/tools" {
-			for _, def := range a.toolRegistry.List() {
-				fmt.Printf("  %s - %s\n", def.Name, def.Description)
-			}
-			continue
-		}
-
-		// Handle /goal commands
-		if cmd := goal.Parse(input); cmd != nil {
-			result, err := a.goalMgr.HandleCommand(ctx, *cmd)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Goal error: %v\n", err)
-			} else if result != "" {
-				fmt.Printf("Goal: %s\n", result)
-			}
-			continue
-		}
-
-		// Run agent turn with goal support
-		a.messages = append(a.messages, agent.ChatMessage{
-			Role:    "user",
-			Content: input,
-		})
-
-		permMgr := permission.NewManager(a.cwd, nil)
-
-		resultMsgs, err := agent.RunAgentTurn(ctx, agent.AgentTurnOptions{
-			Model:       a.adapter,
-			Tools:       a.toolRegistry,
-			Messages:    a.messages,
-			Cwd:         a.cwd,
-			Permissions: permMgr,
-			MaxSteps:    20,
-			ModelName:   a.adapter.Name(),
-			GoalManager: a.goalMgr,
-			OnAssistantMessage: func(content string) {
-				fmt.Printf("\nAssistant: %s\n", content)
-			},
-			OnProgressMessage: func(content string) {
-				fmt.Printf("  [Progress] %s\n", content)
-			},
-			OnToolStart: func(toolName string, input json.RawMessage) {
-				fmt.Printf("  [Tool] %s\n", toolName)
-			},
-			OnToolResult: func(toolName string, output string, isError bool) {
-				if isError {
-					fmt.Printf("  [Tool Error] %s: %s\n", toolName, output)
-				}
-			},
-		})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			continue
-		}
-
-		a.messages = resultMsgs
-	}
-
-	return scanner.Err()
+	// Run the TUI loop (blocks until user quits)
+	return a.tuiModel.Run()
 }
 
-// RunSingle runs a single agent turn and returns the result.
+// runAgentTurn executes a single agent turn with TUI callbacks.
+// It returns the AgentTurnOptions (for TUI compatibility) and any error.
+func (a *App) runAgentTurn(ctx context.Context, input string) (agent.AgentTurnOptions, error) {
+	a.messages = append(a.messages, agent.ChatMessage{
+		Role:    "user",
+		Content: input,
+	})
+
+	permMgr := permission.NewManager(a.cwd, nil)
+
+	resultMsgs, err := agent.RunAgentTurn(ctx, agent.AgentTurnOptions{
+		Model:       a.adapter,
+		Tools:       a.toolRegistry,
+		Messages:    a.messages,
+		Cwd:         a.cwd,
+		Permissions: permMgr,
+		MaxSteps:    20,
+		ModelName:   a.adapter.Name(),
+		GoalManager: a.goalMgr,
+		OnAssistantMessage: func(content string) {
+			if a.tuiModel != nil {
+				a.tuiModel.OnAssistantMessage(content)
+			}
+		},
+		OnProgressMessage: func(content string) {
+			if a.tuiModel != nil {
+				a.tuiModel.OnProgressMessage(content)
+			}
+		},
+		OnToolStart: func(toolName string, input json.RawMessage) {
+			if a.tuiModel != nil {
+				a.tuiModel.OnToolStart(toolName, input)
+			}
+		},
+		OnToolResult: func(toolName string, output string, isError bool) {
+			if a.tuiModel != nil {
+				a.tuiModel.OnToolResult(toolName, output, isError)
+			}
+		},
+	})
+	if err != nil {
+		return agent.AgentTurnOptions{}, err
+	}
+
+	a.messages = resultMsgs
+	return agent.AgentTurnOptions{}, nil
+}
+
+// RunSingle runs a single agent turn and returns the result (plain output, no TUI).
 func (a *App) RunSingle(ctx context.Context, input string) error {
 	a.messages = append(a.messages, agent.ChatMessage{
 		Role:    "user",

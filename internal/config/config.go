@@ -298,26 +298,32 @@ func LoadRuntimeConfig() (*RuntimeConfig, error) {
 		return nil, err
 	}
 
-	// Build effective env: settings.env overrides process env
-	for range os.Environ() {
-		// ensure process env is available
+	// Build effective env: process env takes priority, then settings.Env as fallback
+	getenv := func(key string) string {
+		if v := os.Getenv(key); v != "" {
+			return v
+		}
+		if settings.Env != nil {
+			return settings.Env[key]
+		}
+		return ""
 	}
 
 	// Model
-	model := os.Getenv("MINI_CODE_MODEL")
+	model := getenv("MINI_CODE_MODEL")
 	if model == "" {
 		model = settings.Model
 	}
 
 	// BaseURL
-	baseURL := os.Getenv("ANTHROPIC_BASE_URL")
+	baseURL := getenv("ANTHROPIC_BASE_URL")
 	if baseURL == "" {
 		baseURL = defaultBaseURL
 	}
 
 	// Auth
-	authToken := os.Getenv("ANTHROPIC_AUTH_TOKEN")
-	apiKey := os.Getenv("ANTHROPIC_API_KEY")
+	authToken := getenv("ANTHROPIC_AUTH_TOKEN")
+	apiKey := getenv("ANTHROPIC_API_KEY")
 
 	// MaxOutputTokens
 	maxTokens := 0
